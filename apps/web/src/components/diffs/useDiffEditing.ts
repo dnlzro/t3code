@@ -1,4 +1,4 @@
-import type { FileDiffMetadata } from "@pierre/diffs";
+import { type FileDiffMetadata, getFiletypeFromFileName } from "@pierre/diffs";
 import { Editor, type EditorFactory } from "@pierre/diffs/edit";
 import { use, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
@@ -14,6 +14,8 @@ import {
   DiffEditSessions,
   isEditableFileDiff,
 } from "./diffEditSessions";
+import { DEFAULT_WRAP_WIDTH, wrapWidthFor } from "./editorConfig";
+import { positionAfterEdits, rewrapEdits } from "./rewrap";
 import { saveDiffFile } from "./saveDiffFile";
 
 /** How long typing must pause before comments follow the lines it moved. */
@@ -36,6 +38,8 @@ interface SourceFile {
   readonly collapsed: boolean;
   readonly folded?: boolean;
 }
+
+type DiffRewrapEditor = Pick<Editor, "getText" | "getViewState" | "applyEdits" | "setSelections">;
 
 export const createDiffEditor: EditorFactory<never, undefined> = (type, options, editStateKey) =>
   new Editor(type, options, editStateKey);
@@ -118,6 +122,41 @@ export function useDiffEditing(
     void saveDiffFile(target).then((saved) => saved && editing?.onSaved());
   };
 
+  const rewrap = async (fileKey: string, readEditor: () => DiffRewrapEditor | undefined) => {
+    const target = opened.get(fileKey)?.target;
+    if (!target) return;
+    const width = await wrapWidthFor(target).catch(() => DEFAULT_WRAP_WIDTH);
+    // Read only now: typing may have gone on, or the file closed, while the width loaded.
+    const editor = readEditor();
+    const selections = editor?.getViewState().selections;
+    if (!editor || !selections) return;
+    const before = editor.getText();
+    const edits = rewrapEdits(
+      before,
+      selections.map(({ start, end }) => ({
+        first: start.line,
+        // A selection that stops at the start of a line does not hold any of it.
+        last: end.character === 0 && end.line > start.line ? end.line - 1 : end.line,
+      })),
+      {
+        language: getFiletypeFromFileName(target.relativePath),
+        fileName: target.relativePath.split("/").at(-1)!,
+        width,
+      },
+    );
+    if (edits.length === 0) return;
+    editor.applyEdits(edits);
+    const after = editor.getText();
+    editor.setSelections(
+      selections.map((selection) => ({
+        direction:
+          selection.direction === 0 ? "none" : selection.direction === -1 ? "backward" : "forward",
+        start: positionAfterEdits(before, after, edits, selection.start),
+        end: positionAfterEdits(before, after, edits, selection.end),
+      })),
+    );
+  };
+
   const controls = (fileKey: string) => {
     const source = sourceOf(fileKey);
     if (!source || !editing) return null;
@@ -136,21 +175,33 @@ export function useDiffEditing(
     };
   };
 
-  return { files, settle, change, save, controls };
+  return { files, settle, change, save, rewrap, controls };
+}
+
+function diffEditorCommand(event: KeyboardEvent) {
+  const mac = isMacPlatform(navigator.platform);
+  const key = event.key.toLowerCase();
+  if (event.shiftKey) return null;
+  const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (mod && !event.altKey && key === "s") return "save";
+  // Option+Q types a character on a Mac, so there the key itself has to be asked for.
+  const isQ = key === "q" || (mac && event.code === "KeyQ");
+  return event.altKey && !event.ctrlKey && !event.metaKey && isQ ? "rewrap" : null;
 }
 
 /**
- * Mod+S in an editor saves the file it is in. On the window: the composer's stash shortcut has the
- * same key there and leaves it to a focused editor, but stops it on the way down.
+ * Mod+S in an editor saves the file it is in, and Alt+Q rewraps its text. On the window: the
+ * composer's stash shortcut has Mod+S there and leaves it to a focused editor, but stops it on the
+ * way down.
  */
-export function useDiffSaveShortcut(
+export function useDiffEditorShortcuts(
   surface: HTMLElement | null,
-  save: (fileKey: string) => void,
+  commands: Readonly<Record<"save" | "rewrap", (fileKey: string) => void>>,
 ): void {
   const view = use(OwnerWindowContext) ?? window;
   const onKeyDown = useStableCallback((event: KeyboardEvent) => {
-    const mod = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
-    if (!mod || event.altKey || event.shiftKey || event.key.toLowerCase() !== "s") return;
+    const command = diffEditorCommand(event);
+    if (command === null) return;
     const host = event
       .composedPath()
       .filter(isElementOfAnyWindow)
@@ -159,9 +210,9 @@ export function useDiffSaveShortcut(
     event.preventDefault();
     if (event.repeat) return;
     const fileKey = host.querySelector("[data-diff-file-key]")?.getAttribute("data-diff-file-key");
-    if (fileKey) save(fileKey);
+    if (fileKey) commands[command](fileKey);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window capture listener for the save shortcut
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window capture listener for the editor's shortcuts
   useEffect(() => {
     view.addEventListener("keydown", onKeyDown, true);
     return () => view.removeEventListener("keydown", onKeyDown, true);

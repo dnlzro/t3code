@@ -16,6 +16,7 @@ vi.mock("~/hooks/useTheme", async (original) => ({
   ...(await original<typeof import("~/hooks/useTheme")>()),
   useRenderedAppearance: () => "dark",
 }));
+vi.mock("./editorConfig", () => ({ DEFAULT_WRAP_WIDTH: 80, wrapWidthFor: async () => 24 }));
 vi.mock("./saveDiffFile", () => ({
   saveDiffFile: async (target: DiffEditTarget, options?: { overwrite?: boolean }) =>
     (await saveDiffDocument(
@@ -265,4 +266,27 @@ it("moves a queued comment with the line it quotes", async () => {
   );
   await userEvent.keyboard("!");
   await vi.waitFor(() => expect(draft()?.text).toBe("one\ninserted!\nTWO\nthree\n"));
+});
+
+it("rewraps the comment at the caret as one undoable edit", async () => {
+  const work = "// one two three four five six\n// seven\nconst a = 1;\n";
+  await setup("const a = 1;\n", work);
+  await using _screen = await render(<Panel />, { router: false });
+  await caretAtEndOf("five six");
+  await userEvent.keyboard("{Alt>}q{/Alt}");
+  const wrapped = "// one two three four\n// five six seven\nconst a = 1;\n";
+  await vi.waitFor(() => expect(draft()?.text).toBe(wrapped));
+  expect(disk.writes).toEqual([]);
+  // The caret is still after the word it was on.
+  await userEvent.keyboard("X");
+  await vi.waitFor(() => expect(draft()?.text).toBe(wrapped.replace("six", "sixX")));
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await vi.waitFor(() => expect(draft()?.text).toBe(wrapped));
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await vi.waitFor(() => expect(draft()?.text).toBe(work));
+  // Code is left alone.
+  await caretAtEndOf("const a");
+  await userEvent.keyboard("{Alt>}q{/Alt}");
+  await userEvent.keyboard("!");
+  await vi.waitFor(() => expect(draft()?.text).toBe(work.replace("1;", "1;!")));
 });

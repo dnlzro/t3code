@@ -11,7 +11,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 import { QuoteIcon } from "lucide-react";
-import { useEffect, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -31,7 +31,7 @@ import {
   createDiffEditor,
   type DiffEditing,
   useDiffEditing,
-  useDiffSaveShortcut,
+  useDiffEditorShortcuts,
 } from "./useDiffEditing";
 import { DiffEditControls } from "./DiffEditControls";
 import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiffCodeView";
@@ -185,7 +185,7 @@ interface AnnotatableCodeViewProps {
   sectionTitle: string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   options: StyledDiffCodeViewOptions<DiffCommentAnnotationGroup>;
-  viewerRef?: Ref<AnnotatableCodeViewHandle>;
+  viewerRef?: (handle: AnnotatableCodeViewHandle | null) => void;
   onScroll?: CodeViewProps<DiffCommentAnnotationGroup, undefined>["onScroll"];
   className?: string;
   renderCodeViewFooter?: () => ReactNode;
@@ -252,7 +252,15 @@ export function AnnotatableCodeView({
   const edit = useDiffEditing(sourceFiles, editing);
   const { files } = edit;
   const [surface, setSurface] = useState<HTMLElement | null>(null);
-  useDiffSaveShortcut(surface, edit.save);
+  const viewer = useRef<AnnotatableCodeViewHandle | null>(null);
+  const attachViewer = useStableCallback((handle: AnnotatableCodeViewHandle | null) => {
+    viewer.current = handle;
+    viewerRef?.(handle);
+  });
+  useDiffEditorShortcuts(surface, {
+    save: edit.save,
+    rewrap: (fileKey) => void edit.rewrap(fileKey, () => viewer.current?.getEditor(fileKey)),
+  });
   const sourcesByKey = new Map(sourceFiles.map((file) => [file.fileKey, file]));
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.quotedDiff : undefined;
@@ -461,7 +469,7 @@ export function AnnotatableCodeView({
       <div ref={setSurface} className="contents">
         <StyledDiffCodeView<DiffCommentAnnotationGroup>
           key={codeViewKey}
-          {...(viewerRef ? { viewerRef } : {})}
+          viewerRef={attachViewer}
           {...(onScroll ? { onScroll } : {})}
           {...(className ? { className } : {})}
           {...(unsafeCSSExtra ? { unsafeCSSExtra } : {})}

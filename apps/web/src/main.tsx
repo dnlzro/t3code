@@ -10,11 +10,14 @@ import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./cloud/publicCo
 import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
+import { autoHideScrollbars } from "./autoHideScrollbars";
 import { whenLocaleReady } from "./i18n/runtime";
 import { chunkLoadState } from "./lib/chunkReloadGuard";
 
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
+const stopHidingScrollbars = autoHideScrollbars();
+import.meta.hot?.dispose(stopHidingScrollbars);
 
 const router = startAppServices();
 

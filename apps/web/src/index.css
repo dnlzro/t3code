@@ -2138,6 +2138,32 @@ code {
   background: var(--app-scrollbar-thumb-hover);
 }
 
+/* Scrollbars only show while the user scrolls (see autoHideScrollbars.ts), or while the pointer is
+   on them. Scrollbar parts can't animate, so the scrolling element does and the thumb inherits. */
+@property --scrollbar-opacity {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+:not([data-user-scrolling])::-webkit-scrollbar-thumb:not(:hover, :active) {
+  background: transparent;
+}
+
+[data-scrollbar-fading]::-webkit-scrollbar-thumb:not(:hover, :active) {
+  --scrollbar-opacity: inherit;
+  background: color-mix(
+    in srgb,
+    var(--app-scrollbar-thumb) calc(var(--scrollbar-opacity) * 100%),
+    transparent
+  );
+}
+
+/* These use the standard properties, which override ::-webkit-scrollbar. */
+:is(.chat-markdown pre, [class*="[scrollbar-width:thin]"]):not([data-user-scrolling]) {
+  scrollbar-color: transparent transparent;
+}
+
 /* Chat markdown rendering */
 
 .chat-markdown > :first-child {

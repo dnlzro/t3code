@@ -290,3 +290,42 @@ it("rewraps the comment at the caret as one undoable edit", async () => {
   await userEvent.keyboard("!");
   await vi.waitFor(() => expect(draft()?.text).toBe(work.replace("1;", "1;!")));
 });
+
+it.each([
+  { name: "nothing else happens", head: "const a = 1;\n", moved: null },
+  { name: "a commit moves the old side", head: "const a = 1;\n", moved: "const a = 0;\n" },
+  { name: "a commit adds the new file", head: "", moved: "const a = 0;\n" },
+])("undoes past a rewrap and redoes it when $name", async ({ head, moved }) => {
+  const work = "// one two three four five six\n// seven\nconst a = 1;\n";
+  await setup(head, work);
+  await using _screen = await render(<Panel />, { router: false });
+  const commit = async () => {
+    if (moved === null) return;
+    disk.head = moved;
+    await act(async () => refresh());
+    await vi.waitFor(() => expect(shadow()?.textContent).toContain("const a = 0;"));
+    disk.head = `${moved}const old = 0;\n`;
+    await act(async () => refresh());
+    await vi.waitFor(() => expect(shadow()?.textContent).toContain("const old = 0;"));
+  };
+  await caretAtEndOf("const a = 1");
+  await userEvent.keyboard("A");
+  await caretAtEndOf("five six");
+  await userEvent.keyboard("B");
+  const typed = "// one two three four five sixB\n// seven\nconst a = 1;A\n";
+  await vi.waitFor(() => expect(draft()?.text).toBe(typed));
+  await commit();
+  await userEvent.keyboard("{Alt>}q{/Alt}");
+  const wrapped = "// one two three four\n// five sixB seven\nconst a = 1;A\n";
+  await vi.waitFor(() => expect(draft()?.text).toBe(wrapped));
+  const steps = [typed, typed.replace("B", ""), work];
+  for (const text of steps) {
+    await userEvent.keyboard("{Control>}z{/Control}");
+    await vi.waitFor(() => expect(draft()?.text).toBe(text));
+  }
+  await vi.waitFor(() => expect(row("five six")?.textContent).toContain("four five six"));
+  for (const text of [steps[1], typed, wrapped]) {
+    await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    await vi.waitFor(() => expect(draft()?.text).toBe(text));
+  }
+});

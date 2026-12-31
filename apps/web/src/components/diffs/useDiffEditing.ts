@@ -1,5 +1,5 @@
 import { type FileDiffMetadata, getFiletypeFromFileName } from "@pierre/diffs";
-import { Editor, type EditorFactory } from "@pierre/diffs/edit";
+import { Editor, type EditorFactory, type EditorType } from "@pierre/diffs/edit";
 import { use, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -41,8 +41,19 @@ interface SourceFile {
 
 type DiffRewrapEditor = Pick<Editor, "getText" | "getViewState" | "applyEdits" | "setSelections">;
 
+/**
+ * Keeps the undo history when a commit moves the diff's old side. The library starts a fresh one
+ * then, but the history only holds edits to the new side.
+ */
+class DiffEditor<EType extends EditorType> extends Editor<EType, never, undefined> {
+  override __replaceDocument(...args: Parameters<Editor<EType, never>["__replaceDocument"]>) {
+    const [file, , lineAnnotations] = args;
+    super.__replaceDocument(file, false, lineAnnotations);
+  }
+}
+
 export const createDiffEditor: EditorFactory<never, undefined> = (type, options, editStateKey) =>
-  new Editor(type, options, editStateKey);
+  new DiffEditor(type, options, editStateKey);
 
 function isPending(fileDiff: FileDiffMetadata) {
   return fileDiff.cacheKey?.endsWith(":pending") === true;

@@ -1191,6 +1191,18 @@ it.each([
   // Another scope does not list the edit, and it must stay in reach there.
   await act(() => store.selectCommit(context.threadRef, "abc1234", null));
   await expect.element(page.getByText(saved, { exact: true })).toBeVisible();
+
+  // Back in the first scope, the edit can still be undone.
+  const scope = kind === "working-tree" ? "unstaged" : "branch";
+  await act(() => store.selectGitScope(context.threadRef, scope));
+  await vi.waitFor(() => expect(editor()?.textContent).toContain("newer"), 10_000);
+  await userEvent.click(editor()!.querySelector("[data-line]")!);
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await vi.waitFor(() => expect(editor()?.textContent).not.toContain("newer"));
+  await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+  await vi.waitFor(() => expect(editor()?.textContent).toContain("newer"));
+
+  await act(() => store.selectCommit(context.threadRef, "abc1234", null));
   await page.getByRole("button", { name: "Save" }).click();
   expect(state.saves).toHaveLength(2);
 });

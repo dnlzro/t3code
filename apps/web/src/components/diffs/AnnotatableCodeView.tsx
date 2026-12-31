@@ -27,12 +27,8 @@ import {
 
 import { nextFileCommentId } from "../files/fileCommentAnnotations";
 import { DiffCommentAnnotation } from "./DiffCommentAnnotation";
-import {
-  createDiffEditor,
-  type DiffEditing,
-  useDiffEditing,
-  useDiffEditorShortcuts,
-} from "./useDiffEditing";
+import { createDiffEditor } from "./diffUndoHistory";
+import { type DiffEditing, useDiffEditing, useDiffEditorShortcuts } from "./useDiffEditing";
 import { DiffEditControls } from "./DiffEditControls";
 import { StyledDiffCodeView, type StyledDiffCodeViewOptions } from "./StyledDiffCodeView";
 
@@ -261,6 +257,10 @@ export function AnnotatableCodeView({
     save: edit.save,
     rewrap: (fileKey) => void edit.rewrap(fileKey, () => viewer.current?.getEditor(fileKey)),
   });
+  const { historyKey } = edit;
+  const getEditStateKey = useStableCallback((item: CodeViewItem<DiffCommentAnnotationGroup>) =>
+    item.type === "diff" ? historyKey(item.id, item.fileDiff) : undefined,
+  );
   const sourcesByKey = new Map(sourceFiles.map((file) => [file.fileKey, file]));
   const filesByKey = new Map(files.map((file) => [file.fileKey, file]));
   const selectedFileDiff = selectedLines ? filesByKey.get(selectedLines.id)?.quotedDiff : undefined;
@@ -481,6 +481,7 @@ export function AnnotatableCodeView({
             : {})}
           {...(renderCodeViewFooter ? { renderCodeViewFooter } : {})}
           items={items}
+          getEditStateKey={getEditStateKey}
           onItemEditChange={(event, item) =>
             edit.change(item.id, event.file.contents, quotesFile(item.id))
           }

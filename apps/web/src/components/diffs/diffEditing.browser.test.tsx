@@ -72,7 +72,7 @@ let refresh = () => {};
 let setFolded: (folded: boolean) => void = () => {};
 let setPending: (pending: boolean) => void = () => {};
 
-function Panel({ editable = true }: { editable?: boolean }) {
+function Panel({ editable = true, view = "view" }: { editable?: boolean; view?: string }) {
   const [files, setFiles] = useState(patchFiles);
   const [folded, updateFolded] = useState(false);
   const [pending, updatePending] = useState(false);
@@ -81,7 +81,7 @@ function Panel({ editable = true }: { editable?: boolean }) {
   setPending = updatePending;
   return (
     <AnnotatableCodeView
-      codeViewKey="view"
+      codeViewKey={view}
       className="h-[600px] w-[800px] overflow-auto"
       files={files.map(({ fileDiff, fileVersion }) => ({
         fileDiff: pending ? { ...fileDiff, hunks: [], cacheKey: "a:pending" } : fileDiff,
@@ -328,4 +328,61 @@ it.each([
     await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
     await vi.waitFor(() => expect(draft()?.text).toBe(text));
   }
+});
+
+it.each([
+  { name: "is closed", dirty: true, changed: false },
+  { name: "is closed after a save", dirty: false, changed: false },
+  { name: "is closed, but not once the file changed on disk", dirty: false, changed: true },
+])("keeps the undo history when the diff $name", async ({ dirty, changed }) => {
+  const work = "// one two three four five six\r\n// seven\r\nconst a = 1;\r\n";
+  await setup("const a = 1;\r\n", work);
+  const typed = work.replace("a = 1;", "a = 1;A");
+  const wrapped = "// one two three four\r\n// five six seven\r\nconst a = 1;A\r\n";
+  {
+    await using _first = await render(<Panel />, { router: false });
+    await caretAtEndOf("const a");
+    await userEvent.keyboard("A");
+    await caretAtEndOf("five six");
+    await userEvent.keyboard("{Alt>}q{/Alt}");
+    await vi.waitFor(() => expect(draft()?.text).toBe(wrapped));
+    if (!dirty) {
+      await userEvent.keyboard("{Control>}s{/Control}");
+      await vi.waitFor(() => expect(disk.writes).toEqual([wrapped]));
+    }
+  }
+  if (changed) disk.text = `${wrapped}const later = 1;\r\n`;
+  // Another view of the file compares it with another version.
+  disk.head = "const a = 0;\r\n";
+  await using _second = await render(<Panel view="other" />, { router: false });
+  await caretAtEndOf("const a = 1");
+  await userEvent.keyboard("{Control>}z{/Control}");
+  if (changed) {
+    await userEvent.keyboard("B");
+    await vi.waitFor(() => expect(draft()?.text).toBe(disk.text.replace("a = 1;A", "a = 1;AB")));
+    return;
+  }
+  await vi.waitFor(() => expect(draft()?.text).toBe(typed));
+  await userEvent.keyboard("{Control>}z{/Control}");
+  await vi.waitFor(() => expect(draft()?.text).toBe(work));
+  for (const text of [typed, wrapped]) {
+    await userEvent.keyboard("{Control>}{Shift>}z{/Shift}{/Control}");
+    await vi.waitFor(() => expect(draft()?.text).toBe(text));
+  }
+  expect(shownText()).toContain("five six seven");
+});
+
+it("shows one file in two viewers without sharing its undo history", async () => {
+  await setup("const a = 1;\n", "const a = 2;\n");
+  await using _first = await render(<Panel />, { router: false });
+  await caretAtEndOf("const a = 2");
+  await userEvent.keyboard("A");
+  await vi.waitFor(() => expect(draft()?.text).toBe("const a = 2;A\n"));
+  await using _second = await render(<Panel view="other" />, { router: false });
+  await vi.waitFor(() => {
+    const editors = [...document.querySelectorAll("diffs-container")].map((host) =>
+      host.shadowRoot?.querySelector('[contenteditable="true"]'),
+    );
+    expect(editors.map((editor) => editor?.textContent.includes("a = 2;A"))).toEqual([true, true]);
+  });
 });

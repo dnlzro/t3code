@@ -11,6 +11,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import { CHECKPOINT_DIFF_TRUNCATED_MARKER } from "@t3tools/contracts/checkpointDiff";
+import { AuthFilesystemWriteScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ReviewBranchCommitsResult } from "@t3tools/contracts/review";
 import {
@@ -96,6 +97,9 @@ import { DiffFilePathCopyButton } from "./DiffFilePathCopyButton";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvider";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
+import { HiddenDiffDrafts } from "./diffs/DiffEditControls";
+import type { DiffEditing } from "./diffs/useDiffEditing";
+import { gitDiffEditing } from "./diffs/gitDiffEditing";
 import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/AnnotatableCodeView";
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import { FileExplorerPane } from "./files/FileExplorerPane";
@@ -129,6 +133,7 @@ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
 import { serverEnvironment } from "../state/server";
+import { useEnvironmentScope } from "../state/session";
 import { reviewEnvironment } from "../state/review";
 import { filesystemEnvironment } from "../state/filesystem";
 import { vcsEnvironment } from "../state/vcs";
@@ -889,6 +894,33 @@ export default function DiffPanel({
     }
     return currentLoadDiffFiles(fileDiff);
   });
+  const canWriteFiles = useEnvironmentScope(
+    activeThread?.environmentId ?? null,
+    AuthFilesystemWriteScope,
+  );
+  // Only uncommitted and branch changes end at the working tree, the one version an edit can save to.
+  const editCwd = gitRepository?.cwd ?? activeCwd;
+  const editing: DiffEditing | undefined =
+    isGitSelection &&
+    selectedCommitSha === null &&
+    canReadFiles &&
+    canWriteFiles &&
+    activeThread &&
+    preview &&
+    selectedGitSource &&
+    editCwd
+      ? gitDiffEditing({
+          environmentId: activeThread.environmentId,
+          editCwd,
+          // A selected repository's paths start at its own folder.
+          repositoryRoot: gitRepository !== null ? editCwd : activeRepositoryRoot,
+          previewCwd: preview.cwd,
+          source: selectedGitSource,
+          getDiffFileContents,
+          ignoreWhitespace: diffIgnoreWhitespace,
+          onSaved: refreshPreviewQuery,
+        })
+      : undefined;
   const canSelectBranchBase = canReadFiles && canRefreshGitDiff && selectedGitScope === "branch";
   const branchRefsCwd = preview?.cwd ?? gitCwd;
   const branchRefsTarget =
@@ -1056,6 +1088,7 @@ export default function DiffPanel({
     filePath: resolveFileDiffPath(fileDiff),
     fileKey,
     fileVersion,
+    folded: collapsedDiffFileKeys.has(fileKey),
     collapsed:
       collapsedDiffFileKeys.has(fileKey) || fileDiff.cacheKey?.endsWith(":pending") === true,
   }));
@@ -1979,6 +2012,15 @@ export default function DiffPanel({
       ) : (
         <>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            {editCwd && canWriteFiles ? (
+              <HiddenDiffDrafts
+                environmentId={activeThread.environmentId}
+                cwd={editCwd}
+                files={codeViewFiles}
+                editing={editing}
+                onSaved={refreshPreviewQuery}
+              />
+            ) : null}
             {preview?.incomplete && (selectedPatchError || !isLoadingSelectedPatch) && (
               <p className="shrink-0 border-b border-border/70 bg-muted/40 px-3 py-1.5 text-2xs text-muted-foreground">
                 {selectedPatchError
@@ -2096,6 +2138,7 @@ export default function DiffPanel({
                     codeViewKey={codeViewMountKey}
                     className="h-full min-h-0 overflow-auto"
                     files={codeViewFiles}
+                    editing={editing}
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={renderLoadingBoundary}
                     sectionId={reviewSectionId}

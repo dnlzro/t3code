@@ -56,6 +56,20 @@ const state = vi.hoisted(() => ({
   checkpointDiffReads: 0,
   turnItemDetailReads: 0,
   editorOpens: [] as string[],
+  canWriteFiles: false,
+  command: async (_request: unknown): Promise<unknown> => undefined,
+  saves: [] as unknown[],
+}));
+
+vi.mock("~/state/session", async (original) => ({
+  ...(await original<typeof import("~/state/session")>()),
+  useEnvironmentScope: () => state.canWriteFiles,
+}));
+vi.mock("./diffs/saveDiffFile", () => ({
+  saveDiffFile: async (target: unknown) => {
+    state.saves.push(target);
+    return true;
+  },
 }));
 
 vi.mock("~/state/server", () => ({
@@ -119,7 +133,9 @@ vi.mock("~/state/queries", () => ({
   },
   useDebouncedValue: <A,>(value: A) => value,
 }));
-vi.mock("~/state/use-atom-command", () => ({ useAtomCommand: () => async () => {} }));
+vi.mock("~/state/use-atom-command", () => ({
+  useAtomCommand: () => (request: unknown) => state.command(request),
+}));
 vi.mock("~/editorPreferences", () => ({
   useOpenInPreferredEditor: () => async (target: string) => {
     state.editorOpens.push(target);
@@ -234,6 +250,9 @@ function setup(failedBaseRef: string | null) {
   state.checkpointDiffReads = 0;
   state.turnItemDetailReads = 0;
   state.editorOpens = [];
+  state.canWriteFiles = false;
+  state.command = async () => undefined;
+  state.saves = [];
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
     AsyncResult.initial(),
   );
@@ -1104,4 +1123,74 @@ it("reopens at the line it was left on in a file past the first batch", async ()
     expect(offset).not.toBeNull();
     expect(Math.abs(offset!)).toBeLessThan(20);
   });
+});
+
+it.each([
+  { kind: "working-tree" as const, root: cwd, path: "src/a.ts", saved: "src/a.ts" },
+  { kind: "branch-range" as const, root: cwd, path: "src/a.ts", saved: "src/a.ts" },
+  // The thread's folder can sit below the repository's root, which is what a diff names files from.
+  { kind: "working-tree" as const, root: "/", path: "project-worktree/a.ts", saved: "a.ts" },
+  { kind: "working-tree" as const, root: "/", path: "elsewhere/a.ts", saved: null },
+  { kind: "commit" as const, root: cwd, path: "src/a.ts", saved: null },
+])("edits $path in a $kind diff as $saved", async ({ kind, root, path, saved }) => {
+  using context = setup(null);
+  state.canWriteFiles = true;
+  const reads: unknown[] = [];
+  state.command = async (request) => {
+    reads.push(request);
+    return AsyncResult.success({ oldContents: "old\n", newContents: "new\n" });
+  };
+  const status = AsyncResult.getOrThrow(context.registry.get(state.status));
+  state.status = Atom.make(
+    AsyncResult.success({ ...status, workingTree: { ...status.workingTree, rootPath: root } }),
+  );
+  const metadata = preview();
+  const source = {
+    ...metadata.sources[0]!,
+    kind,
+    patchesDeferred: false,
+    diff: `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
+  };
+  state.previews.set(null, Atom.make(AsyncResult.success({ ...metadata, sources: [source] })));
+  const store = useDiffPanelStore.getState();
+  if (kind === "commit") store.selectCommit(context.threadRef, "abc1234", null);
+  else store.selectGitScope(context.threadRef, kind === "working-tree" ? "unstaged" : "branch");
+  await using _screen = await render(
+    <RegistryContext.Provider value={context.registry}>
+      <div style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <DiffPanel
+          threadRef={context.threadRef}
+          composerDraftTarget={context.threadRef}
+          workspaceMutationId={null}
+          visible
+        />
+      </div>
+    </RegistryContext.Provider>,
+  );
+  const shadow = () => document.querySelector("diffs-container")?.shadowRoot;
+  await vi.waitFor(() => expect(shadow()?.textContent).toContain("new"), 10_000);
+  const editor = () => shadow()?.querySelector('[contenteditable="true"]') ?? null;
+  if (saved === null) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(editor()).toBeNull();
+    expect(reads).toEqual([]);
+    return;
+  }
+  await vi.waitFor(() => expect(editor()).not.toBeNull(), 10_000);
+  const line = [...shadow()!.querySelectorAll("[data-line]")].find((row) =>
+    row.textContent.includes("new"),
+  )!;
+  await userEvent.click(line);
+  await userEvent.keyboard("{End}er");
+  await expect.element(page.getByText("Unsaved")).toBeVisible();
+  expect(state.saves).toEqual([]);
+  await userEvent.keyboard("{Control>}s{/Control}");
+  expect(state.saves).toEqual([{ environmentId: "environment", cwd, relativePath: saved }]);
+  expect(reads[0]).toMatchObject({ input: { sourceKind: kind, newPath: path, oldPath: path } });
+
+  // Another scope does not list the edit, and it must stay in reach there.
+  await act(() => store.selectCommit(context.threadRef, "abc1234", null));
+  await expect.element(page.getByText(saved, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save" }).click();
+  expect(state.saves).toHaveLength(2);
 });

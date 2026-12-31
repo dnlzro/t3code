@@ -156,28 +156,40 @@ function createDiffFileContentsLoader(
   };
 }
 
+/** Reads both whole sides of a file in a Git diff, whether or not its patch is still current. */
+export async function readGitDiffFileContents<E>(
+  getDiffFileContents: GetDiffFileContents<E>,
+  source: Omit<GitDiffFileContentsSource, "cacheKey">,
+  file: {
+    readonly changeType: ReviewDiffFileContentsInput["changeType"];
+    readonly oldPath: string;
+    readonly newPath: string;
+  },
+): Promise<ReviewDiffFileContentsResult> {
+  const result = await getDiffFileContents({
+    environmentId: source.environmentId,
+    input: {
+      cwd: source.cwd,
+      sourceKind: source.sourceKind,
+      baseRef: source.baseRef,
+      headRef: source.headRef,
+      ...file,
+    },
+  });
+  if (result._tag !== "Success") {
+    throw squashAtomCommandFailure(result);
+  }
+  return result.value;
+}
+
 export function createGitDiffFileContentsLoader<E>(
   getDiffFileContents: GetDiffFileContents<E>,
   source: GitDiffFileContentsSource,
 ): FileDiffContentsLoader {
-  return createDiffFileContentsLoader(async ({ changeType, oldPath, newPath }) => {
-    const result = await getDiffFileContents({
-      environmentId: source.environmentId,
-      input: {
-        cwd: source.cwd,
-        sourceKind: source.sourceKind,
-        changeType,
-        baseRef: source.baseRef,
-        headRef: source.headRef,
-        oldPath,
-        newPath,
-      },
-    });
-    if (result._tag !== "Success") {
-      throw squashAtomCommandFailure(result);
-    }
-    return result.value;
-  }, source.cacheKey);
+  return createDiffFileContentsLoader(
+    (file) => readGitDiffFileContents(getDiffFileContents, source, file),
+    source.cacheKey,
+  );
 }
 
 export function createPullRequestDiffFileContentsLoader<E>(

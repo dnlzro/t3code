@@ -10,6 +10,7 @@ import {
 import { useGT } from "gt-react";
 import { type Ref, useEffect, useState } from "react";
 
+import { isShadowRootOfAnyWindow } from "~/lib/ownerWindow";
 import diffThemeCss from "~/lib/diffTheme.css?inline";
 import diffLineLabelsCss from "./diffLineLabels.css?inline";
 import { DiffTextSelection } from "./diffTextSelection";
@@ -52,6 +53,17 @@ export function useLongLineNotes(lineKinds: Readonly<Record<string, string>> = {
   };
 }
 
+function isInEditedFile(event: PointerEvent) {
+  return event
+    .composedPath()
+    .some(
+      (node) =>
+        node instanceof Node &&
+        isShadowRootOfAnyWindow(node) &&
+        node.querySelector('[contenteditable="true"]') !== null,
+    );
+}
+
 export type StyledDiffCodeViewOptions<LAnnotation> = Omit<
   NonNullable<CodeViewProps<LAnnotation, undefined>["options"]>,
   "unsafeCSS" | "itemMetrics" | "layout"
@@ -89,7 +101,11 @@ export function StyledDiffCodeView<LAnnotation = undefined>({
         if (!isScopedSelectAllEvent(event) || isEditableOrSearchTarget(event.nativeEvent)) return;
         if (selection.selectAll(event.currentTarget)) event.preventDefault();
       }}
-      onPointerDown={(event) => selection.press(event.currentTarget, event.nativeEvent)}
+      onPointerDown={(event) => {
+        // An editor keeps its own selection, and redrawing one under it would move the caret.
+        if (isInEditedFile(event.nativeEvent)) selection.stop();
+        else selection.press(event.currentTarget, event.nativeEvent);
+      }}
     >
       <DiffWorkerPoolProvider>
         <CodeView<LAnnotation>
